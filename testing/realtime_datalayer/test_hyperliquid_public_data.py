@@ -19,6 +19,10 @@ from application.services.hyperliquid_public_data import (
     normalize_markets,
     normalize_trades,
 )
+from application.services.hyperliquid_public_stream import (
+    HyperliquidWindowAggregator,
+    validate_public_ws_url,
+)
 
 
 class FakeHyperliquid:
@@ -86,6 +90,50 @@ def test_hyperliquid_client_rejects_credentials_and_non_data_requests():
         assert "non-public" in str(exc)
 
 
+def test_hyperliquid_ws_aggregates_without_retaining_raw_messages():
+    aggregate = HyperliquidWindowAggregator(["BTC"], window_seconds=10, max_windows=3)
+    assert len(aggregate.subscriptions()) == 3
+    assert aggregate.feed({"channel": "l2Book", "data": {"coin": "BTC", "time": 1,
+        "levels": [[{"px": "100", "sz": "2", "n": 1}],
+                   [{"px": "101", "sz": "1", "n": 1}]]}}, observed_ms=10_001)
+    assert aggregate.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "B", "px": "100.5", "sz": "2", "time": 10_002},
+        {"coin": "BTC", "side": "A", "px": "100.4", "sz": "1", "time": 10_003},
+    ]}, observed_ms=10_003)
+    assert aggregate.feed({"channel": "activeAssetCtx", "data": {"coin": "BTC",
+        "ctx": {"funding": ".0001", "openInterest": "12"}}}, observed_ms=10_004)
+    current = aggregate.snapshot()["windows"][0]
+    assert current["book_updates"] == 1 and current["trade_count"] == 2
+    assert current["buy_notional"] == 201 and current["sell_notional"] == 100.4
+    assert current["funding"] == .0001 and current["open_interest"] == 12
+    assert "levels" not in current and "trades" not in current
+
+
+def test_hyperliquid_ws_bounds_symbols_windows_and_marks_gaps():
+    for unsafe in ("ws://api.hyperliquid.xyz/ws", "wss://user:x@api.hyperliquid.xyz/ws",
+                   "wss://example.com/ws", "wss://api.hyperliquid.xyz/exchange"):
+        try:
+            validate_public_ws_url(unsafe)
+            raise AssertionError(f"unsafe websocket accepted: {unsafe}")
+        except ValueError:
+            pass
+    assert validate_public_ws_url("wss://api.hyperliquid.xyz/ws").startswith("wss://")
+    try:
+        HyperliquidWindowAggregator([str(index) for index in range(7)])
+        raise AssertionError("more than six symbols accepted")
+    except ValueError:
+        pass
+    aggregate = HyperliquidWindowAggregator(["BTC"], max_windows=1)
+    book = lambda ts: {"channel": "l2Book", "data": {"coin": "BTC", "time": ts,
+        "levels": [[{"px": "100", "sz": "1", "n": 1}],
+                   [{"px": "101", "sz": "1", "n": 1}]]}}
+    assert aggregate.feed(book(1), observed_ms=1)
+    assert aggregate.feed(book(30_001), observed_ms=30_001)
+    assert aggregate.snapshot()["dropped_gaps"] == 2
+    assert aggregate.snapshot()["retained_windows"] == 1
+    assert not aggregate.feed({"channel": "orders", "data": {}}, observed_ms=40_000)
+
+
 def test_realtime_hyperliquid_api_is_get_only_and_venue_isolated():
     from application.app_factory import create_app
 
@@ -121,6 +169,8 @@ def test_realtime_hyperliquid_api_is_get_only_and_venue_isolated():
 def main() -> int:
     test_hyperliquid_normalizers_are_strict_and_closed_candle_only()
     test_hyperliquid_client_rejects_credentials_and_non_data_requests()
+    test_hyperliquid_ws_aggregates_without_retaining_raw_messages()
+    test_hyperliquid_ws_bounds_symbols_windows_and_marks_gaps()
     test_realtime_hyperliquid_api_is_get_only_and_venue_isolated()
     print("OK test_hyperliquid_public_data")
     return 0
