@@ -28,6 +28,7 @@ logger = get_logger(__name__)
 LATEST_RUN_FILENAME = "LATEST_RUN.txt"
 DAILY_DIR = "daily"
 SECONDS_PER_DAY = 86400
+RETENTION_CHECK_INTERVAL_SECONDS = 3600
 
 
 @dataclass
@@ -62,6 +63,8 @@ class OstiumTickRecorder:
         self.daily_base = self.outdir / DAILY_DIR
         self._stats: Dict[str, _SymbolStats] = defaultdict(_SymbolStats)
         self._last_ts_by_symbol: Dict[str, int] = {}
+        self._latest_pointer_date: Optional[str] = None
+        self._next_retention_check_ts = 0
 
         global _tick_recorder_instance
         _tick_recorder_instance = self
@@ -98,8 +101,13 @@ class OstiumTickRecorder:
             stats.lines_written += 1
             self._last_ts_by_symbol[symbol] = ts
 
-            self._update_latest_run(date_str)
-            self._run_retention(int(datetime.now(timezone.utc).timestamp()))
+            if date_str != self._latest_pointer_date:
+                self._update_latest_run(date_str)
+                self._latest_pointer_date = date_str
+            now_ts = int(datetime.now(timezone.utc).timestamp())
+            if now_ts >= self._next_retention_check_ts:
+                self._run_retention(now_ts)
+                self._next_retention_check_ts = now_ts + RETENTION_CHECK_INTERVAL_SECONDS
 
         except Exception as e:
             logger.debug("OstiumTickRecorder record_tick failed (best-effort): %s", e)

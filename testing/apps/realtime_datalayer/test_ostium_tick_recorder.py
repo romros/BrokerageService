@@ -77,6 +77,23 @@ def test_retention_removes_old_dirs():
     print("OK test_retention_removes_old_dirs")
 
 
+def test_hot_path_throttles_pointer_and_retention_housekeeping():
+    """Ticks keep writing while metadata/retention work runs only once."""
+    with tempfile.TemporaryDirectory() as tmp:
+        from application.services.ostium_tick_recorder import OstiumTickRecorder
+
+        rec = OstiumTickRecorder(outdir=tmp, retention_days=7)
+        ts = int(datetime.now(timezone.utc).timestamp())
+        with patch.object(rec, "_update_latest_run", wraps=rec._update_latest_run) as pointer, \
+             patch.object(rec, "_run_retention", wraps=rec._run_retention) as retention:
+            rec.record_tick("EURUSD", ts, 1.08)
+            rec.record_tick("EURUSD", ts + 1, 1.081)
+            rec.record_tick("GBPUSD", ts + 2, 1.27)
+        assert pointer.call_count == 1
+        assert retention.call_count == 1
+        assert rec.get_status()["symbols"]["EURUSD"]["lines_written"] == 2
+
+
 def test_jsonl_format_monotonic_dupes():
     """Format JSONL correcte; timestamps monotònics; dupes detectades."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -165,6 +182,7 @@ def test_data_status_includes_tick_recorder():
 def main() -> int:
     test_rotation_daily_path_and_latest_run()
     test_retention_removes_old_dirs()
+    test_hot_path_throttles_pointer_and_retention_housekeeping()
     test_jsonl_format_monotonic_dupes()
     test_best_effort_does_not_block_candles()
     test_data_status_includes_tick_recorder()
