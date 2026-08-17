@@ -22,6 +22,7 @@ Hub canònic. Tota la navegació comença aquí.
 | [docs/runbook_trades_api.md](runbook_trades_api.md) | API canònica trades (rutes, mode LIVE/PAPER, models) — T2 positions |
 | [docs/SAFETY_RUNBOOK.md](SAFETY_RUNBOOK.md) | Runbook operatiu (guardes, riscos, rollback) |
 | [docs/LAB_OSTIUM_PRICE_MONITORING.md](LAB_OSTIUM_PRICE_MONITORING.md) | Investigació tècnica monitoratge de preus Ostium |
+| [docs/HYPERLIQUID_PUBLIC_DATA.md](HYPERLIQUID_PUBLIC_DATA.md) | Contracte públic read-only de dades Hyperliquid |
 | [docs/plantilla_tasca.md](plantilla_tasca.md) | Plantilla per definir tasques |
 | [docs/DIAGNOSI_PROJECTE_2026-02.md](DIAGNOSI_PROJECTE_2026-02.md) | Diagnòsi arquitectura, objectius, operativa (2026-02) |
 

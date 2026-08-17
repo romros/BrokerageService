@@ -1,0 +1,130 @@
+"""Hyperliquid public, data-only contract for the realtime role."""
+
+import asyncio
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from application.services.hyperliquid_public_data import (
+    HyperliquidPublicDataClient,
+    normalize_candles,
+    normalize_l2,
+    normalize_markets,
+    normalize_trades,
+)
+
+
+class FakeHyperliquid:
+    async def markets(self):
+        return [{"symbol": "BTC", "mark": 100.0, "mid": 100.0, "oracle": 100.0,
+                 "funding": 0.0, "open_interest": 10.0, "day_notional_volume": 1_000_000.0,
+                 "max_leverage": 40.0, "size_decimals": 5}]
+
+    async def snapshot(self, symbol, levels=5, trades_limit=200):
+        if symbol != "BTC":
+            raise LookupError("Hyperliquid symbol not found")
+        return {"venue": "hyperliquid", "public_data_only": True, "symbol": symbol,
+                "context": (await self.markets())[0],
+                "book": {"bids": [{"price": 99.9, "size": 1}],
+                         "asks": [{"price": 100.1, "size": 1}], "best_bid": 99.9,
+                         "best_ask": 100.1, "mid": 100.0, "spread_bps": 20.0,
+                         "exchange_ts_ms": 1},
+                "trades": []}
+
+    async def candles(self, symbol, limit=120):
+        return {"venue": "hyperliquid", "public_data_only": True,
+                "symbol": symbol, "timeframe": "1m",
+                "count": 1, "is_complete": True, "missing_count": 0,
+                "candles": [{"ts": 60, "open": 100, "high": 101, "low": 99,
+                             "close": 100.5, "volume": 5}]}
+
+
+def test_hyperliquid_normalizers_are_strict_and_closed_candle_only():
+    markets = normalize_markets([
+        {"universe": [{"name": "BTC", "maxLeverage": 40, "szDecimals": 5}]},
+        [{"markPx": "100", "midPx": "100.1", "oraclePx": "99.9", "funding": ".0001",
+          "openInterest": "12", "dayNtlVlm": "5000000"}],
+    ])
+    assert markets[0]["symbol"] == "BTC" and markets[0]["max_leverage"] == 40
+    book = normalize_l2({"time": 123, "levels": [
+        [{"px": "100", "sz": "2", "n": 1}], [{"px": "101", "sz": "1", "n": 2}],
+    ]})
+    assert book["best_bid"] == 100 and book["best_ask"] == 101 and book["spread_bps"] > 0
+    trades = normalize_trades([
+        {"tid": 1, "time": 10, "side": "B", "px": "100", "sz": "2"},
+        {"tid": 1, "time": 10, "side": "B", "px": "100", "sz": "2"},
+        {"tid": 2, "time": 11, "side": "A", "px": "101", "sz": "1"},
+    ])
+    assert [(row["side"], row["notional"]) for row in trades] == [("buy", 200), ("sell", 101)]
+    candles = normalize_candles([
+        {"t": 60_000, "o": "100", "h": "101", "l": "99", "c": "100.5", "v": "5"},
+        {"t": 120_000, "o": "100.5", "h": "102", "l": "100", "c": "101", "v": "4"},
+    ], "BTC", 10, now_ms=150_000)
+    assert candles["count"] == 1 and candles["candles"][0]["ts"] == 60
+
+
+def test_hyperliquid_client_rejects_credentials_and_non_data_requests():
+    for url in ("http://api.hyperliquid.xyz/info", "https://user:secret@api.hyperliquid.xyz/info",
+                "https://api.hyperliquid.xyz/exchange", "https://example.com/info"):
+        try:
+            HyperliquidPublicDataClient(url)
+            raise AssertionError(f"unsafe URL accepted: {url}")
+        except ValueError:
+            pass
+    client = HyperliquidPublicDataClient()
+    try:
+        asyncio.run(client._post({"type": "order", "coin": "BTC"}))
+        raise AssertionError("non-public request accepted")
+    except ValueError as exc:
+        assert "non-public" in str(exc)
+
+
+def test_realtime_hyperliquid_api_is_get_only_and_venue_isolated():
+    from application.app_factory import create_app
+
+    with tempfile.TemporaryDirectory() as tmp:
+        previous = {key: os.environ.get(key) for key in
+                    ("REALTIME_DATALAYER_ROOT", "DATA_LAYER_ENABLED", "OSTIUM_ENABLED")}
+        os.environ.update({"REALTIME_DATALAYER_ROOT": tmp, "DATA_LAYER_ENABLED": "0", "OSTIUM_ENABLED": "0"})
+        try:
+            app = create_app(role="realtime_datalayer")
+            app.state.hyperliquid_public_client = FakeHyperliquid()
+            with TestClient(app) as client:
+                venues = client.get("/venues")
+                symbols = client.get("/venues/hyperliquid/symbols")
+                snapshot = client.get("/venues/hyperliquid/snapshot/BTC")
+                candles = client.get("/venues/hyperliquid/ohlcv/BTC?tf=1m&limit=10")
+                invalid = client.get("/venues/hyperliquid/snapshot/BTC%2FUSD")
+                write_attempt = client.post("/venues/hyperliquid/snapshot/BTC", json={})
+            assert venues.status_code == 200
+            assert {row["venue"] for row in venues.json()["venues"]} == {"ostium", "hyperliquid"}
+            assert symbols.json()["markets"][0]["symbol"] == "BTC"
+            assert snapshot.json()["public_data_only"] is True
+            assert candles.json()["venue"] == "hyperliquid"
+            assert invalid.status_code in (404, 422)
+            assert write_attempt.status_code == 405
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def main() -> int:
+    test_hyperliquid_normalizers_are_strict_and_closed_candle_only()
+    test_hyperliquid_client_rejects_credentials_and_non_data_requests()
+    test_realtime_hyperliquid_api_is_get_only_and_venue_isolated()
+    print("OK test_hyperliquid_public_data")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

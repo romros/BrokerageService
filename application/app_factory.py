@@ -15,7 +15,7 @@ import zoneinfo
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -688,6 +688,67 @@ def create_app(role: str | None = None) -> FastAPI:
     # Realtime DataLayer v1: /health i /status (root)
     if role == "realtime_datalayer":
         _realtime_start = time.time()
+
+        def _hyperliquid_public_client():
+            client = getattr(app.state, "hyperliquid_public_client", None)
+            if client is None:
+                from application.services.hyperliquid_public_data import HyperliquidPublicDataClient
+                client = HyperliquidPublicDataClient()
+                app.state.hyperliquid_public_client = client
+            return client
+
+        async def _hyperliquid_call(awaitable):
+            try:
+                return await awaitable
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            except Exception as exc:
+                logger.warning("Hyperliquid public-data request failed: %s", exc)
+                raise HTTPException(status_code=502, detail="Hyperliquid public data unavailable") from exc
+
+        @app.get("/venues")
+        async def _realtime_venues():
+            return {
+                "venues": [
+                    {"venue": "ostium", "source": "recorded", "capabilities": ["symbols", "ohlcv", "latest_price"]},
+                    {"venue": "hyperliquid", "source": "public", "public_data_only": True,
+                     "capabilities": ["symbols", "ohlcv", "context", "bbo", "l2", "trades"]},
+                ]
+            }
+
+        @app.get("/venues/hyperliquid/health")
+        async def _hyperliquid_health():
+            markets = await _hyperliquid_call(_hyperliquid_public_client().markets())
+            return {"status": "ok", "venue": "hyperliquid", "public_data_only": True,
+                    "markets": len(markets), "timestamp": datetime.now(timezone.utc).isoformat()}
+
+        @app.get("/venues/hyperliquid/symbols")
+        async def _hyperliquid_symbols():
+            markets = await _hyperliquid_call(_hyperliquid_public_client().markets())
+            return {"venue": "hyperliquid", "public_data_only": True,
+                    "count": len(markets), "markets": markets}
+
+        @app.get("/venues/hyperliquid/snapshot/{symbol}")
+        async def _hyperliquid_snapshot(
+            symbol: str,
+            levels: int = Query(5, ge=1, le=20),
+            trades_limit: int = Query(200, ge=1, le=2000),
+        ):
+            return await _hyperliquid_call(
+                _hyperliquid_public_client().snapshot(symbol, levels=levels, trades_limit=trades_limit)
+            )
+
+        @app.get("/venues/hyperliquid/ohlcv/{symbol}")
+        async def _hyperliquid_ohlcv(
+            symbol: str,
+            tf: str = Query("1m"),
+            limit: int = Query(120, ge=1, le=5000),
+        ):
+            if tf != "1m":
+                raise HTTPException(status_code=422, detail="Only 1m timeframe supported")
+            return await _hyperliquid_call(_hyperliquid_public_client().candles(symbol, limit=limit))
 
         @app.get("/health")
         async def _realtime_health():

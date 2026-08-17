@@ -31,6 +31,10 @@ def test_openapi_json_exists():
     assert "/symbols" in data["paths"]
     assert "get" in data["paths"]["/symbols"]
     assert "put" in data["paths"]["/symbols"]
+    for path in ("/venues", "/venues/hyperliquid/health", "/venues/hyperliquid/symbols",
+                 "/venues/hyperliquid/snapshot/{symbol}", "/venues/hyperliquid/ohlcv/{symbol}"):
+        assert path in data["paths"]
+        assert set(data["paths"][path]) == {"get"}
     assert "Realtime DataLayer" in data.get("info", {}).get("title", "")
     print("✓ test_openapi_json_exists passed")
 
