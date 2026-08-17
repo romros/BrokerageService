@@ -162,6 +162,10 @@ DEFAULT_PROFILE: dict[str, str] = {
     "GBPUSD": "fx_24_5",
     "USDJPY": "fx_24_5",
     "AUDUSD": "fx_24_5",
+    "NZDUSD": "fx_24_5",
+    "USDCAD": "fx_24_5",
+    "USDCHF": "fx_24_5",
+    "USDMXN": "fx_24_5",
 }
 
 

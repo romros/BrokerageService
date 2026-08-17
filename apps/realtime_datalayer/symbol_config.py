@@ -28,6 +28,20 @@ DEFAULT_SYMBOLS = [
     "NVDAUSD",
     "DAXEUR",
     "SPXUSD",
+    "BTCUSD",
+    "ETHUSD",
+    "SOLUSD",
+    "XRPUSD",
+    "BNBUSD",
+    "ADAUSD",
+    "LINKUSD",
+    "TRXUSD",
+    "HYPEUSD",
+    "AUDUSD",
+    "NZDUSD",
+    "USDCAD",
+    "USDCHF",
+    "USDMXN",
 ]
 
 # Mapping Ostium: logical_symbol → ostium_asset (prefer perp quan hi ha ambigüitat)
@@ -45,6 +59,20 @@ OSTIUM_DEFAULT_MAPPING = {
     "SPXUSD": "SPXUSD",
     "MSFT": "MSFTUSD",  # Ostium asset name
     "NVDA": "NVDAUSD",  # Ostium asset name
+    "BTCUSD": "BTCUSD",
+    "ETHUSD": "ETHUSD",
+    "SOLUSD": "SOLUSD",
+    "XRPUSD": "XRPUSD",
+    "BNBUSD": "BNBUSD",
+    "ADAUSD": "ADAUSD",
+    "LINKUSD": "LINKUSD",
+    "TRXUSD": "TRXUSD",
+    "HYPEUSD": "HYPEUSD",
+    "AUDUSD": "AUDUSD",
+    "NZDUSD": "NZDUSD",
+    "USDCAD": "USDCAD",
+    "USDCHF": "USDCHF",
+    "USDMXN": "USDMXN",
 }
 
 
