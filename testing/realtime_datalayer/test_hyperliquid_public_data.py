@@ -20,6 +20,7 @@ from application.services.hyperliquid_public_data import (
     normalize_trades,
 )
 from application.services.hyperliquid_public_stream import (
+    HyperliquidPublicStreamClient,
     HyperliquidWindowAggregator,
     validate_public_ws_url,
 )
@@ -162,6 +163,24 @@ def test_ws_continuity_epoch_recovers_and_disconnect_clears_pending() -> None:
     assert recovered["continuity_ok"]
     assert recovered["current_epoch_gap_count"] == 0
     assert recovered["source_epoch_ms"]["BTC"] > first_epoch
+
+
+def test_stream_current_resource_health_is_not_the_lifetime_shed_counter(tmp_path) -> None:
+    client = HyperliquidPublicStreamClient(["BTC"], disk_path=str(tmp_path),
+                                           minimum_free_bytes=1)
+    client.running = True
+    client.connected = True
+    book = lambda ts: {"channel": "l2Book", "data": {"coin": "BTC", "time": ts,
+        "levels": [[{"px": "100", "sz": "1", "n": 1}],
+                   [{"px": "101", "sz": "1", "n": 1}]]}}
+    client.aggregate.feed(book(1), observed_ms=1)
+    client.aggregate.feed(book(10_001), observed_ms=10_001)
+    client.resource_sheds = 7
+    status = client.status()
+    assert status["resource_sheds"] == 7
+    assert status["current_resource_ok"] is True
+    client.last_error = "cpu_resource_veto:6.0"
+    assert client.status()["current_resource_ok"] is False
 
 
 def _causal_long_pending() -> HyperliquidWindowAggregator:

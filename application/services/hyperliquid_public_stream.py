@@ -276,12 +276,16 @@ class HyperliquidPublicStreamClient:
 
     def status(self, limit: int = 100) -> dict:
         snapshot = self.aggregate.snapshot(limit)
+        disk = disk_gate(self.disk_path, self.minimum_free_bytes)
+        current_resource_ok = bool(self.connected and disk["ok"]
+                                   and self.last_error is None)
         return {**snapshot, "continuity_ok": bool(self.connected and snapshot["continuity_ok"]),
+                "current_resource_ok": current_resource_ok,
                 "running": self.running,
                 "connected": self.connected, "last_success_at": self.last_success_at,
                 "last_error": self.last_error, "reconnects": self.reconnects,
                 "resource_sheds": self.resource_sheds,
-                "disk": disk_gate(self.disk_path, self.minimum_free_bytes),
+                "disk": disk,
                 "max_cpu_pct": self.max_cpu_pct}
 
     async def run(self) -> None:
