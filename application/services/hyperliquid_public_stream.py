@@ -59,6 +59,22 @@ class HyperliquidWindowAggregator:
         self.invalid_messages = 0
         self.dropped_gaps = 0
         self.source_epoch_ms: dict[str, int] = {}
+        self.continuity_generation = 0
+        self.epoch_ready_symbols: set[str] = set()
+        self.current_epoch_gap_count = 0
+
+    def break_continuity(self, reason: str) -> None:
+        """Close the current evidence epoch after any transport discontinuity."""
+        for row in self.current.values():
+            row["gap_after"] = True
+            row["causal_fill_valid"] = False
+            row["causal_invalid_reason"] = reason
+            self.windows.append(dict(row))
+        self.current.clear()
+        self.source_epoch_ms.clear()
+        self.epoch_ready_symbols.clear()
+        self.continuity_generation += 1
+        self.current_epoch_gap_count = 1
 
     @staticmethod
     def _pending_from(previous: dict) -> dict:
@@ -97,8 +113,13 @@ class HyperliquidWindowAggregator:
                 previous["causal_fill_valid"] = False
                 previous["causal_invalid_reason"] = "window_gap"
                 self.source_epoch_ms[symbol] = start
+                self.epoch_ready_symbols.discard(symbol)
+                self.current_epoch_gap_count = 1
             else:
                 pending = self._pending_from(previous)
+                if (previous.get("book_updates", 0) > 0 and previous.get("best_bid")
+                        and previous.get("best_ask") and not previous.get("gap_after")):
+                    self.epoch_ready_symbols.add(symbol)
             self.windows.append(dict(previous))
             previous = None
         if previous is None:
@@ -119,6 +140,8 @@ class HyperliquidWindowAggregator:
                         "causal_last_trade_ms": None, "causal_fill_valid": True,
                         "causal_invalid_reason": None, **pending}
             self.current[symbol] = previous
+        if set(self.symbols).issubset(self.epoch_ready_symbols):
+            self.current_epoch_gap_count = 0
         return previous
 
     def feed(self, message: dict | str, observed_ms: int | None = None) -> bool:
@@ -200,12 +223,21 @@ class HyperliquidWindowAggregator:
         limit = max(1, min(int(limit), 1000))
         rows = list(self.windows)[-limit:]
         rows.extend(dict(row) for row in self.current.values())
+        continuity_ok = (set(self.symbols).issubset(self.epoch_ready_symbols)
+                         and self.current_epoch_gap_count == 0
+                         and set(self.source_epoch_ms) == set(self.symbols))
         return {"venue": "hyperliquid", "public_data_only": True, "raw_retained": False,
                 "source_method": CAUSAL_MAKER_SOURCE_METHOD,
                 "source_epoch_ms": dict(self.source_epoch_ms),
+                "continuity_generation": self.continuity_generation,
+                "continuity_ok": continuity_ok,
+                "current_epoch_gap_count": self.current_epoch_gap_count,
+                "epoch_ready_symbols": sorted(self.epoch_ready_symbols),
                 "symbols": list(self.symbols), "window_seconds": self.window_ms // 1000,
                 "messages": self.messages, "invalid_messages": self.invalid_messages,
-                "dropped_gaps": self.dropped_gaps, "retained_windows": len(self.windows),
+                "dropped_gaps": self.dropped_gaps,
+                "lifetime_dropped_gaps": self.dropped_gaps,
+                "retained_windows": len(self.windows),
                 "windows": rows[-limit:]}
 
 
@@ -240,7 +272,9 @@ class HyperliquidPublicStreamClient:
         self._stop = True
 
     def status(self, limit: int = 100) -> dict:
-        return {**self.aggregate.snapshot(limit), "running": self.running,
+        snapshot = self.aggregate.snapshot(limit)
+        return {**snapshot, "continuity_ok": bool(self.connected and snapshot["continuity_ok"]),
+                "running": self.running,
                 "connected": self.connected, "last_success_at": self.last_success_at,
                 "last_error": self.last_error, "reconnects": self.reconnects,
                 "resource_sheds": self.resource_sheds,
@@ -303,6 +337,8 @@ class HyperliquidPublicStreamClient:
                     self.last_error = f"stream:{type(exc).__name__}:{exc}"
                 finally:
                     self.connected = False
+                    if not self._stop:
+                        self.aggregate.break_continuity("transport_disconnect")
                 if not self._stop:
                     self.reconnects += 1
                     await asyncio.sleep(backoff)

@@ -131,8 +131,36 @@ def test_hyperliquid_ws_bounds_symbols_windows_and_marks_gaps():
     assert aggregate.feed(book(1), observed_ms=1)
     assert aggregate.feed(book(30_001), observed_ms=30_001)
     assert aggregate.snapshot()["dropped_gaps"] == 2
+    assert aggregate.snapshot()["lifetime_dropped_gaps"] == 2
+    assert not aggregate.snapshot()["continuity_ok"]
+    assert aggregate.snapshot()["current_epoch_gap_count"] == 1
     assert aggregate.snapshot()["retained_windows"] == 1
     assert not aggregate.feed({"channel": "orders", "data": {}}, observed_ms=40_000)
+
+
+def test_ws_continuity_epoch_recovers_and_disconnect_clears_pending() -> None:
+    aggregate = HyperliquidWindowAggregator(["BTC"], window_seconds=10, max_windows=10)
+    book = lambda ts: {"channel": "l2Book", "data": {"coin": "BTC", "time": ts,
+        "levels": [[{"px": "100", "sz": "3", "n": 1}],
+                   [{"px": "100.02", "sz": "1", "n": 1}]]}}
+    assert aggregate.feed(book(1), observed_ms=1)
+    assert aggregate.feed(book(10_001), observed_ms=10_001)
+    assert aggregate.snapshot()["continuity_ok"]
+    first_epoch = aggregate.snapshot()["source_epoch_ms"]["BTC"]
+
+    aggregate.break_continuity("transport_disconnect")
+    broken = aggregate.snapshot()
+    assert not broken["continuity_ok"]
+    assert broken["source_epoch_ms"] == {}
+    assert broken["current_epoch_gap_count"] == 1
+    assert broken["windows"][-1]["causal_invalid_reason"] == "transport_disconnect"
+
+    assert aggregate.feed(book(20_001), observed_ms=20_001)
+    assert aggregate.feed(book(30_001), observed_ms=30_001)
+    recovered = aggregate.snapshot()
+    assert recovered["continuity_ok"]
+    assert recovered["current_epoch_gap_count"] == 0
+    assert recovered["source_epoch_ms"]["BTC"] > first_epoch
 
 
 def _causal_long_pending() -> HyperliquidWindowAggregator:
