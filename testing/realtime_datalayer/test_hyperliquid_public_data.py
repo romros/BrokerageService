@@ -135,6 +135,84 @@ def test_hyperliquid_ws_bounds_symbols_windows_and_marks_gaps():
     assert not aggregate.feed({"channel": "orders", "data": {}}, observed_ms=40_000)
 
 
+def _causal_long_pending() -> HyperliquidWindowAggregator:
+    aggregate = HyperliquidWindowAggregator(["BTC"], window_seconds=10, max_windows=3)
+    book = {"channel": "l2Book", "data": {"coin": "BTC", "time": 1,
+        "levels": [[{"px": "100", "sz": "3", "n": 1}],
+                   [{"px": "100.02", "sz": "1", "n": 1}]]}}
+    assert aggregate.feed(book, observed_ms=1)
+    assert aggregate.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "B", "px": "100.02", "sz": "1", "time": 2},
+    ]}, observed_ms=2)
+    next_book = {"channel": "l2Book", "data": {"coin": "BTC", "time": 10_001,
+        "levels": [[{"px": "100", "sz": "2", "n": 1}],
+                   [{"px": "100.02", "sz": "2", "n": 1}]]}}
+    assert aggregate.feed(next_book, observed_ms=10_001)
+    row = aggregate.snapshot()["windows"][-1]
+    assert row["pending_side"] == "long" and row["pending_quote_px"] == 100
+    assert row["pending_queue_notional"] == 300
+    assert row["pending_signal_ms"] == 10_000
+    return aggregate
+
+
+def test_hyperliquid_causal_maker_ignores_flow_before_signal_and_price_not_through():
+    before = _causal_long_pending()
+    assert before.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "A", "px": "100", "sz": "2", "time": 9_999},
+    ]}, observed_ms=10_002)
+    row = before.snapshot()["windows"][-1]
+    assert not row["causal_fill_valid"]
+    assert row["causal_invalid_reason"] == "duplicate_or_reordered_trade_ts"
+    assert row["causal_fill_notional"] == 0 and row["causal_touch_ms"] is None
+
+    not_through = _causal_long_pending()
+    assert not_through.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "A", "px": "100.01", "sz": "2", "time": 10_003},
+    ]}, observed_ms=10_003)
+    row = not_through.snapshot()["windows"][-1]
+    assert row["causal_fill_valid"] and row["causal_fill_notional"] == 0
+    assert row["causal_touch_ms"] is None
+
+
+def test_hyperliquid_causal_maker_counts_only_ordered_opposing_trade_through_quote():
+    aggregate = _causal_long_pending()
+    assert aggregate.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "A", "px": "99.99", "sz": "2", "time": 10_004},
+    ]}, observed_ms=10_004)
+    row = aggregate.snapshot()["windows"][-1]
+    assert row["causal_fill_valid"] and row["causal_touch_ms"] == 10_004
+    assert row["causal_fill_notional"] == 199.98
+
+
+def test_hyperliquid_causal_maker_rejects_duplicate_or_reordered_timestamp():
+    aggregate = _causal_long_pending()
+    assert aggregate.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "A", "px": "100", "sz": "1", "time": 10_004},
+        {"coin": "BTC", "side": "A", "px": "100", "sz": "1", "time": 10_004},
+    ]}, observed_ms=10_004)
+    row = aggregate.snapshot()["windows"][-1]
+    assert not row["causal_fill_valid"]
+    assert row["causal_invalid_reason"] == "duplicate_or_reordered_trade_ts"
+    assert row["causal_fill_notional"] == 0 and row["causal_touch_ms"] is None
+
+
+def test_hyperliquid_causal_maker_gap_invalidates_signal_and_starts_new_epoch():
+    aggregate = HyperliquidWindowAggregator(["BTC"], window_seconds=10, max_windows=3)
+    book = {"channel": "l2Book", "data": {"coin": "BTC", "time": 1,
+        "levels": [[{"px": "100", "sz": "3", "n": 1}],
+                   [{"px": "100.02", "sz": "1", "n": 1}]]}}
+    assert aggregate.feed(book, observed_ms=1)
+    assert aggregate.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "B", "px": "100.02", "sz": "1", "time": 2},
+    ]}, observed_ms=2)
+    assert aggregate.feed(book, observed_ms=30_001)
+    snapshot = aggregate.snapshot()
+    prior, current = snapshot["windows"][-2:]
+    assert prior["gap_after"] and not prior["causal_fill_valid"]
+    assert current["pending_side"] is None
+    assert current["source_epoch_ms"] == 30_000
+
+
 def test_realtime_hyperliquid_api_is_get_only_and_venue_isolated():
     from application.app_factory import create_app
 

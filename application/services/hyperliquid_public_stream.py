@@ -21,6 +21,7 @@ from application.services.hyperliquid_public_data import normalize_l2, normalize
 
 DEFAULT_WS_URL = "wss://api.hyperliquid.xyz/ws"
 PUBLIC_CHANNELS = frozenset({"l2Book", "trades", "activeAssetCtx"})
+CAUSAL_MAKER_SOURCE_METHOD = "hl_public_ws_10s_causal_maker_v2"
 
 
 def validate_public_ws_url(url: str) -> str:
@@ -57,6 +58,26 @@ class HyperliquidWindowAggregator:
         self.messages = 0
         self.invalid_messages = 0
         self.dropped_gaps = 0
+        self.source_epoch_ms: dict[str, int] = {}
+
+    @staticmethod
+    def _pending_from(previous: dict) -> dict:
+        """Freeze a signal at rollover; later messages cannot change its terms."""
+        book = float(previous.get("imbalance_5") or 0)
+        total = float(previous.get("buy_notional") or 0) + float(previous.get("sell_notional") or 0)
+        flow = ((float(previous.get("buy_notional") or 0)
+                 - float(previous.get("sell_notional") or 0)) / total if total else 0.0)
+        spread = previous.get("spread_bps")
+        side = ("long" if book >= .35 and flow >= .20 else
+                "short" if book <= -.35 and flow <= -.20 else None)
+        if (side is None or spread is None or float(spread) > 3.0
+                or previous.get("gap_after")):
+            return {}
+        quote = float(previous["best_bid" if side == "long" else "best_ask"])
+        depth = float(previous["bid_depth_5" if side == "long" else "ask_depth_5"])
+        return {"pending_side": side, "pending_quote_px": quote,
+                "pending_queue_notional": depth * quote,
+                "pending_signal_ms": int(previous["window_end_ms"])}
 
     def subscriptions(self) -> list[dict]:
         return [{"method": "subscribe", "subscription": {"type": channel, "coin": symbol}}
@@ -65,13 +86,23 @@ class HyperliquidWindowAggregator:
     def _window(self, symbol: str, observed_ms: int) -> dict:
         start = observed_ms - observed_ms % self.window_ms
         previous = self.current.get(symbol)
+        pending = {}
+        if previous is not None and start < previous["window_start_ms"]:
+            raise ValueError("reordered observed window")
         if previous is not None and previous["window_start_ms"] != start:
-            if start > previous["window_start_ms"] + self.window_ms:
+            contiguous = start == previous["window_start_ms"] + self.window_ms
+            if not contiguous:
                 self.dropped_gaps += max(1, (start - previous["window_start_ms"]) // self.window_ms - 1)
                 previous["gap_after"] = True
+                previous["causal_fill_valid"] = False
+                previous["causal_invalid_reason"] = "window_gap"
+                self.source_epoch_ms[symbol] = start
+            else:
+                pending = self._pending_from(previous)
             self.windows.append(dict(previous))
             previous = None
         if previous is None:
+            self.source_epoch_ms.setdefault(symbol, start)
             previous = {"venue": "hyperliquid", "public_data_only": True, "symbol": symbol,
                         "window_start_ms": start, "window_end_ms": start + self.window_ms,
                         "messages": 0, "book_updates": 0, "trade_count": 0,
@@ -79,7 +110,14 @@ class HyperliquidWindowAggregator:
                         "best_bid": None, "best_ask": None, "mid": None,
                         "mid_min": None, "mid_max": None, "spread_bps": None,
                         "bid_depth_5": 0.0, "ask_depth_5": 0.0, "imbalance_5": 0.0,
-                        "funding": None, "open_interest": None, "gap_after": False}
+                        "funding": None, "open_interest": None, "gap_after": False,
+                        "source_method": CAUSAL_MAKER_SOURCE_METHOD,
+                        "source_epoch_ms": self.source_epoch_ms[symbol],
+                        "pending_side": None, "pending_quote_px": None,
+                        "pending_queue_notional": 0.0, "pending_signal_ms": None,
+                        "causal_touch_ms": None, "causal_fill_notional": 0.0,
+                        "causal_last_trade_ms": None, "causal_fill_valid": True,
+                        "causal_invalid_reason": None, **pending}
             self.current[symbol] = previous
         return previous
 
@@ -115,12 +153,32 @@ class HyperliquidWindowAggregator:
                     if not isinstance(trade, dict) or normalize_symbol(trade.get("coin")) != symbol:
                         continue
                     price, size = _finite(trade.get("px")), _finite(trade.get("sz"))
+                    trade_ms = int(trade.get("time") or 0)
                     if price is None or size is None or price <= 0 or size < 0 or trade.get("side") not in ("A", "B"):
                         continue
                     notional = price * size
                     row["trade_count"] += 1
                     row["trade_volume"] += size
                     row["buy_notional" if trade["side"] == "B" else "sell_notional"] += notional
+                    pending_side = row.get("pending_side")
+                    if pending_side and row["causal_fill_valid"]:
+                        last_ms = int(row.get("causal_last_trade_ms") or row["pending_signal_ms"])
+                        if trade_ms <= last_ms or trade_ms > int(row["window_end_ms"]):
+                            row["causal_fill_valid"] = False
+                            row["causal_invalid_reason"] = (
+                                "trade_ts_after_window" if trade_ms > int(row["window_end_ms"])
+                                else "duplicate_or_reordered_trade_ts")
+                            row["causal_fill_notional"] = 0.0
+                            row["causal_touch_ms"] = None
+                            continue
+                        row["causal_last_trade_ms"] = trade_ms
+                        opposite = trade["side"] == ("A" if pending_side == "long" else "B")
+                        through = (price <= float(row["pending_quote_px"]) if pending_side == "long"
+                                   else price >= float(row["pending_quote_px"]))
+                        if opposite and through and trade_ms > int(row["pending_signal_ms"]):
+                            if row["causal_touch_ms"] is None:
+                                row["causal_touch_ms"] = trade_ms
+                            row["causal_fill_notional"] += notional
             else:
                 context = data.get("ctx") if isinstance(data, dict) else None
                 if isinstance(context, dict):
@@ -137,6 +195,8 @@ class HyperliquidWindowAggregator:
         rows = list(self.windows)[-limit:]
         rows.extend(dict(row) for row in self.current.values())
         return {"venue": "hyperliquid", "public_data_only": True, "raw_retained": False,
+                "source_method": CAUSAL_MAKER_SOURCE_METHOD,
+                "source_epoch_ms": dict(self.source_epoch_ms),
                 "symbols": list(self.symbols), "window_seconds": self.window_ms // 1000,
                 "messages": self.messages, "invalid_messages": self.invalid_messages,
                 "dropped_gaps": self.dropped_gaps, "retained_windows": len(self.windows),
