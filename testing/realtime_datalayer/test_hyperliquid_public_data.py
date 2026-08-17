@@ -212,8 +212,7 @@ def test_hyperliquid_causal_maker_ignores_flow_before_signal_and_price_not_throu
         {"coin": "BTC", "side": "A", "px": "100", "sz": "2", "time": 9_999},
     ]}, observed_ms=10_002)
     row = before.snapshot()["windows"][-1]
-    assert not row["causal_fill_valid"]
-    assert row["causal_invalid_reason"] == "reordered_trade_ts"
+    assert row["causal_fill_valid"] and row["causal_invalid_reason"] is None
     assert row["causal_fill_notional"] == 0 and row["causal_touch_ms"] is None
 
     not_through = _causal_long_pending()

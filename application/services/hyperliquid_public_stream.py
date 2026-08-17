@@ -194,6 +194,11 @@ class HyperliquidWindowAggregator:
                     row["buy_notional" if trade["side"] == "B" else "sell_notional"] += notional
                     pending_side = row.get("pending_side")
                     if pending_side and row["causal_fill_valid"]:
+                        # A late print from before the frozen signal cannot
+                        # fill an order that did not yet exist. Ignore it; it
+                        # contributes neither depletion nor causal cursor.
+                        if trade_ms <= int(row["pending_signal_ms"]):
+                            continue
                         last_ms = int(row.get("causal_last_trade_ms") or row["pending_signal_ms"])
                         if trade_ms < last_ms or trade_ms > int(row["window_end_ms"]):
                             row["causal_fill_valid"] = False
