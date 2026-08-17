@@ -163,13 +163,19 @@ class HyperliquidWindowAggregator:
                     pending_side = row.get("pending_side")
                     if pending_side and row["causal_fill_valid"]:
                         last_ms = int(row.get("causal_last_trade_ms") or row["pending_signal_ms"])
-                        if trade_ms <= last_ms or trade_ms > int(row["window_end_ms"]):
+                        if trade_ms < last_ms or trade_ms > int(row["window_end_ms"]):
                             row["causal_fill_valid"] = False
                             row["causal_invalid_reason"] = (
                                 "trade_ts_after_window" if trade_ms > int(row["window_end_ms"])
-                                else "duplicate_or_reordered_trade_ts")
+                                else "reordered_trade_ts")
                             row["causal_fill_notional"] = 0.0
                             row["causal_touch_ms"] = None
+                            continue
+                        # Hyperliquid can batch several prints at one exchange
+                        # millisecond. Their internal order is not identifiable,
+                        # so ignore later equal-timestamp rows rather than using
+                        # or allowing them to erase earlier causal evidence.
+                        if trade_ms == last_ms:
                             continue
                         row["causal_last_trade_ms"] = trade_ms
                         opposite = trade["side"] == ("A" if pending_side == "long" else "B")

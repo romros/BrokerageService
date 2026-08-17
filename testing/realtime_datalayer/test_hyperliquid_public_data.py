@@ -162,7 +162,7 @@ def test_hyperliquid_causal_maker_ignores_flow_before_signal_and_price_not_throu
     ]}, observed_ms=10_002)
     row = before.snapshot()["windows"][-1]
     assert not row["causal_fill_valid"]
-    assert row["causal_invalid_reason"] == "duplicate_or_reordered_trade_ts"
+    assert row["causal_invalid_reason"] == "reordered_trade_ts"
     assert row["causal_fill_notional"] == 0 and row["causal_touch_ms"] is None
 
     not_through = _causal_long_pending()
@@ -184,15 +184,22 @@ def test_hyperliquid_causal_maker_counts_only_ordered_opposing_trade_through_quo
     assert row["causal_fill_notional"] == 199.98
 
 
-def test_hyperliquid_causal_maker_rejects_duplicate_or_reordered_timestamp():
+def test_hyperliquid_causal_maker_ignores_duplicate_and_rejects_reordered_timestamp():
     aggregate = _causal_long_pending()
     assert aggregate.feed({"channel": "trades", "data": [
         {"coin": "BTC", "side": "A", "px": "100", "sz": "1", "time": 10_004},
         {"coin": "BTC", "side": "A", "px": "100", "sz": "1", "time": 10_004},
     ]}, observed_ms=10_004)
     row = aggregate.snapshot()["windows"][-1]
+    assert row["causal_fill_valid"] and row["causal_fill_notional"] == 100
+    assert row["causal_touch_ms"] == 10_004
+
+    assert aggregate.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "A", "px": "100", "sz": "1", "time": 10_003},
+    ]}, observed_ms=10_005)
+    row = aggregate.snapshot()["windows"][-1]
     assert not row["causal_fill_valid"]
-    assert row["causal_invalid_reason"] == "duplicate_or_reordered_trade_ts"
+    assert row["causal_invalid_reason"] == "reordered_trade_ts"
     assert row["causal_fill_notional"] == 0 and row["causal_touch_ms"] is None
 
 
