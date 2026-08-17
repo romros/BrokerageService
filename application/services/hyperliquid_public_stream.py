@@ -175,7 +175,13 @@ class HyperliquidWindowAggregator:
                 row["mid_max"] = book["mid"] if row["mid_max"] is None else max(row["mid_max"], book["mid"])
             elif channel == "trades":
                 trades = data if isinstance(data, list) else []
-                for trade in trades:
+                # Hyperliquid batches may be newest-first. Exchange timestamps
+                # provide the causal order inside one received batch; sorting
+                # here avoids falsely invalidating an otherwise ordered path.
+                # A later batch carrying a timestamp older than the persisted
+                # causal cursor still fails closed below.
+                for trade in sorted(trades, key=lambda item: int(item.get("time") or 0)
+                                    if isinstance(item, dict) else 0):
                     if not isinstance(trade, dict) or normalize_symbol(trade.get("coin")) != symbol:
                         continue
                     price, size = _finite(trade.get("px")), _finite(trade.get("sz"))

@@ -254,6 +254,20 @@ def test_hyperliquid_causal_maker_ignores_duplicate_and_rejects_reordered_timest
     assert row["causal_fill_notional"] == 0 and row["causal_touch_ms"] is None
 
 
+def test_hyperliquid_causal_maker_orders_exchange_timestamps_inside_one_batch():
+    aggregate = _causal_long_pending()
+    assert aggregate.feed({"channel": "trades", "data": [
+        {"coin": "BTC", "side": "A", "px": "100", "sz": "1", "time": 10_006},
+        {"coin": "BTC", "side": "A", "px": "100", "sz": "2", "time": 10_004},
+        {"coin": "BTC", "side": "A", "px": "100", "sz": "1", "time": 10_005},
+    ]}, observed_ms=10_006)
+    row = aggregate.snapshot()["windows"][-1]
+    assert row["causal_fill_valid"] and row["causal_invalid_reason"] is None
+    assert row["causal_touch_ms"] == 10_004
+    assert row["causal_last_trade_ms"] == 10_006
+    assert row["causal_fill_notional"] == 400
+
+
 def test_hyperliquid_causal_maker_gap_invalidates_signal_and_starts_new_epoch():
     aggregate = HyperliquidWindowAggregator(["BTC"], window_seconds=10, max_windows=3)
     book = {"channel": "l2Book", "data": {"coin": "BTC", "time": 1,
