@@ -141,7 +141,8 @@ def test_hyperliquid_ws_bounds_symbols_windows_and_marks_gaps():
 def test_ws_continuity_epoch_recovers_and_disconnect_clears_pending() -> None:
     aggregate = HyperliquidWindowAggregator(["BTC"], window_seconds=10, max_windows=10)
     book = lambda ts: {"channel": "l2Book", "data": {"coin": "BTC", "time": ts,
-        "levels": [[{"px": "100", "sz": "3", "n": 1}],
+        "levels": [[{"px": "100", "sz": "3", "n": 1},
+                    {"px": "99.99", "sz": "100", "n": 1}],
                    [{"px": "100.02", "sz": "1", "n": 1}]]}}
     assert aggregate.feed(book(1), observed_ms=1)
     assert aggregate.feed(book(10_001), observed_ms=10_001)
@@ -166,7 +167,8 @@ def test_ws_continuity_epoch_recovers_and_disconnect_clears_pending() -> None:
 def _causal_long_pending() -> HyperliquidWindowAggregator:
     aggregate = HyperliquidWindowAggregator(["BTC"], window_seconds=10, max_windows=3)
     book = {"channel": "l2Book", "data": {"coin": "BTC", "time": 1,
-        "levels": [[{"px": "100", "sz": "3", "n": 1}],
+        "levels": [[{"px": "100", "sz": "3", "n": 1},
+                    {"px": "99.99", "sz": "100", "n": 1}],
                    [{"px": "100.02", "sz": "1", "n": 1}]]}}
     assert aggregate.feed(book, observed_ms=1)
     assert aggregate.feed({"channel": "trades", "data": [
@@ -179,6 +181,8 @@ def _causal_long_pending() -> HyperliquidWindowAggregator:
     row = aggregate.snapshot()["windows"][-1]
     assert row["pending_side"] == "long" and row["pending_quote_px"] == 100
     assert row["pending_queue_notional"] == 300
+    prior = aggregate.snapshot()["windows"][-2]
+    assert prior["bid_depth_5"] == 103 and prior["bid_quote_size"] == 3
     assert row["pending_signal_ms"] == 10_000
     return aggregate
 

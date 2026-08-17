@@ -21,7 +21,7 @@ from application.services.hyperliquid_public_data import normalize_l2, normalize
 
 DEFAULT_WS_URL = "wss://api.hyperliquid.xyz/ws"
 PUBLIC_CHANNELS = frozenset({"l2Book", "trades", "activeAssetCtx"})
-CAUSAL_MAKER_SOURCE_METHOD = "hl_public_ws_10s_causal_maker_v2"
+CAUSAL_MAKER_SOURCE_METHOD = "hl_public_ws_10s_causal_l1_maker_v3"
 
 
 def validate_public_ws_url(url: str) -> str:
@@ -90,7 +90,7 @@ class HyperliquidWindowAggregator:
                 or previous.get("gap_after")):
             return {}
         quote = float(previous["best_bid" if side == "long" else "best_ask"])
-        depth = float(previous["bid_depth_5" if side == "long" else "ask_depth_5"])
+        depth = float(previous["bid_quote_size" if side == "long" else "ask_quote_size"])
         return {"pending_side": side, "pending_quote_px": quote,
                 "pending_queue_notional": depth * quote,
                 "pending_signal_ms": int(previous["window_end_ms"])}
@@ -131,6 +131,7 @@ class HyperliquidWindowAggregator:
                         "best_bid": None, "best_ask": None, "mid": None,
                         "mid_min": None, "mid_max": None, "spread_bps": None,
                         "bid_depth_5": 0.0, "ask_depth_5": 0.0, "imbalance_5": 0.0,
+                        "bid_quote_size": 0.0, "ask_quote_size": 0.0,
                         "funding": None, "open_interest": None, "gap_after": False,
                         "source_method": CAUSAL_MAKER_SOURCE_METHOD,
                         "source_epoch_ms": self.source_epoch_ms[symbol],
@@ -165,6 +166,8 @@ class HyperliquidWindowAggregator:
                 bid_depth = sum(level["size"] for level in book["bids"])
                 ask_depth = sum(level["size"] for level in book["asks"])
                 row["bid_depth_5"], row["ask_depth_5"] = bid_depth, ask_depth
+                row["bid_quote_size"] = float(book["bids"][0]["size"])
+                row["ask_quote_size"] = float(book["asks"][0]["size"])
                 row["imbalance_5"] = ((bid_depth - ask_depth) / (bid_depth + ask_depth)
                                       if bid_depth + ask_depth else 0.0)
                 row["book_updates"] += 1
