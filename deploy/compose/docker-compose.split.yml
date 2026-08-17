@@ -68,6 +68,12 @@ services:
       - DATA_LAYER_WRITE_MODE=realtime_plus_backfill
       - OSTIUM_ENABLED=1
       - OSTIUM_POLL_S=${OSTIUM_POLL_S:-4}
+      # Coverage is a 24h operational gate, not a per-entry quality gate.
+      # Allow up to 15 absent open-market minutes so normal Sunday startup
+      # latency and a short provider interruption do not disable every fresh
+      # symbol for the rest of the rolling window. Consumers still validate
+      # their own recent execution window independently.
+      - DATA_LAYER_GATES_MAX_MISSING_PER_24H=${DATA_LAYER_GATES_MAX_MISSING_PER_24H:-15}
       - OSTIUM_TICK_RECORDER_ENABLED=1
       - OSTIUM_TICK_RECORDER_OUTDIR=/datafiles/realtime_datalayer/ticks
       - OSTIUM_SYMBOLS=${OSTIUM_SYMBOLS:-EURUSD,GBPUSD,MSFT,NVDA,NDXUSD,XAUUSD}
