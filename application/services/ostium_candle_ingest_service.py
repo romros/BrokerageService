@@ -79,6 +79,22 @@ def _aggregate_ticks_to_candles(
     return result
 
 
+def _ensure_previous_minute_tick(
+    ticks_by_minute: Dict[int, List[_Tick]], current_minute: int, price: float
+) -> None:
+    """Close a quiet open-market minute without backfilling older outages.
+
+    Ostium's latest-price timestamp can advance sparsely for quiet assets even
+    while the endpoint is healthy. A successful current poll is sufficient to
+    carry the latest price into only the immediately preceding closed minute.
+    """
+    previous_minute = current_minute - 60
+    if previous_minute not in ticks_by_minute:
+        ticks_by_minute[previous_minute].append(
+            _Tick(ts=previous_minute + 59, price=float(price))
+        )
+
+
 class OstiumCandleIngestService:
     """
     Ostium realtime writer: poll → aggregate → write closed minutes.
@@ -323,10 +339,12 @@ class OstiumCandleIngestService:
                     and now_ts >= self._heartbeat_last_poll.get(s, 0) + self.heartbeat_interval_s
                 ]
 
+                fresh_poll_symbols: set[str] = set()
                 for symbol in poll_symbols:
                     ostium_asset = self._ostium_asset(symbol)
                     result = await loop.run_in_executor(None, fetch_latest_price, ostium_asset)
                     if result:
+                        fresh_poll_symbols.add(symbol)
                         self._consecutive_poll_failures[symbol] = 0
                         self._ticks_seen[symbol] += 1
                         self._ticks_last_ts[symbol] = result["timestamp"]
@@ -377,6 +395,10 @@ class OstiumCandleIngestService:
 
                 # Flush closed minutes (només per poll_symbols, no heartbeat)
                 for symbol in poll_symbols:
+                    if symbol in fresh_poll_symbols and symbol in self._last_price:
+                        _ensure_previous_minute_tick(
+                            self._ticks[symbol], current_minute, self._last_price[symbol]
+                        )
                     await self._flush_closed_minutes(symbol, current_minute)
 
                 self._update_gate_metrics()

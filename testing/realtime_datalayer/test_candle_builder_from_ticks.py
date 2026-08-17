@@ -42,8 +42,26 @@ def test_candle_builder_ohlc_from_ticks():
     print("✓ test_candle_builder_ohlc_from_ticks passed")
 
 
+def test_quiet_market_fills_only_immediately_previous_minute():
+    from collections import defaultdict
+    from application.services.ostium_candle_ingest_service import (
+        _aggregate_ticks_to_candles,
+        _ensure_previous_minute_tick,
+    )
+
+    current_minute = 1_708_000_120
+    rows = defaultdict(list)
+    _ensure_previous_minute_tick(rows, current_minute, 0.33246)
+    assert list(rows) == [current_minute - 60]
+    assert _aggregate_ticks_to_candles(rows, current_minute) == [
+        (current_minute - 60, 0.33246, 0.33246, 0.33246, 0.33246)
+    ]
+    assert current_minute - 120 not in rows
+
+
 def main() -> int:
     test_candle_builder_ohlc_from_ticks()
+    test_quiet_market_fills_only_immediately_previous_minute()
     print("OK test_candle_builder_from_ticks")
     return 0
 
