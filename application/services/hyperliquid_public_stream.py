@@ -7,6 +7,8 @@ persisted: books and trades are collapsed into bounded ten-second windows.
 from __future__ import annotations
 
 from collections import deque
+import asyncio
+from datetime import datetime, timezone
 import json
 import math
 import shutil
@@ -139,3 +141,100 @@ def disk_gate(path: str, minimum_free_bytes: int = 2_684_354_560) -> dict:
     usage = shutil.disk_usage(path)
     return {"path": path, "free_bytes": usage.free, "minimum_free_bytes": int(minimum_free_bytes),
             "ok": usage.free >= int(minimum_free_bytes)}
+
+
+class HyperliquidPublicStreamClient:
+    """One bounded, public-only WebSocket connection with resource shedding."""
+
+    def __init__(self, symbols: list[str], *, ws_url: str = DEFAULT_WS_URL,
+                 disk_path: str = "/datafiles", minimum_free_bytes: int = 2_684_354_560,
+                 max_cpu_pct: float = 5.0):
+        self.ws_url = validate_public_ws_url(ws_url)
+        self.aggregate = HyperliquidWindowAggregator(symbols)
+        self.disk_path = disk_path
+        self.minimum_free_bytes = int(minimum_free_bytes)
+        self.max_cpu_pct = float(max_cpu_pct)
+        if not 0 < self.max_cpu_pct <= 25:
+            raise ValueError("invalid Hyperliquid stream CPU limit")
+        self.running = False
+        self.connected = False
+        self.last_success_at: str | None = None
+        self.last_error: str | None = None
+        self.reconnects = 0
+        self.resource_sheds = 0
+        self._stop = False
+
+    def stop(self) -> None:
+        self._stop = True
+
+    def status(self, limit: int = 100) -> dict:
+        return {**self.aggregate.snapshot(limit), "running": self.running,
+                "connected": self.connected, "last_success_at": self.last_success_at,
+                "last_error": self.last_error, "reconnects": self.reconnects,
+                "resource_sheds": self.resource_sheds,
+                "disk": disk_gate(self.disk_path, self.minimum_free_bytes),
+                "max_cpu_pct": self.max_cpu_pct}
+
+    async def run(self) -> None:
+        import websockets
+
+        self._stop = False
+        self.running = True
+        backoff = 1.0
+        try:
+            while not self._stop:
+                gate = disk_gate(self.disk_path, self.minimum_free_bytes)
+                if not gate["ok"]:
+                    self.resource_sheds += 1
+                    self.last_error = "disk_resource_veto"
+                    await asyncio.sleep(60)
+                    continue
+                try:
+                    async with websockets.connect(
+                        self.ws_url, ping_interval=20, ping_timeout=20,
+                        close_timeout=5, max_queue=128,
+                    ) as socket:
+                        self.connected = True
+                        self.last_error = None
+                        for subscription in self.aggregate.subscriptions():
+                            await socket.send(json.dumps(subscription, separators=(",", ":")))
+                        backoff = 1.0
+                        sample_started = time.monotonic()
+                        handler_cpu = 0.0
+                        last_resource_check = sample_started
+                        async for message in socket:
+                            if self._stop:
+                                break
+                            cpu_started = time.process_time()
+                            accepted = self.aggregate.feed(message)
+                            handler_cpu += time.process_time() - cpu_started
+                            now = time.monotonic()
+                            if accepted:
+                                self.last_success_at = datetime.now(timezone.utc).isoformat()
+                            if now - last_resource_check >= 10:
+                                last_resource_check = now
+                                if not disk_gate(self.disk_path, self.minimum_free_bytes)["ok"]:
+                                    self.resource_sheds += 1
+                                    self.last_error = "disk_resource_veto"
+                                    break
+                            elapsed = now - sample_started
+                            if elapsed >= 60:
+                                cpu_pct = handler_cpu / elapsed * 100
+                                if cpu_pct > self.max_cpu_pct:
+                                    self.resource_sheds += 1
+                                    self.last_error = f"cpu_resource_veto:{cpu_pct:.3f}"
+                                    break
+                                sample_started, handler_cpu = now, 0.0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.last_error = f"stream:{type(exc).__name__}:{exc}"
+                finally:
+                    self.connected = False
+                if not self._stop:
+                    self.reconnects += 1
+                    await asyncio.sleep(backoff)
+                    backoff = min(30.0, backoff * 2)
+        finally:
+            self.connected = False
+            self.running = False

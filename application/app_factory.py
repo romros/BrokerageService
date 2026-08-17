@@ -486,7 +486,31 @@ def create_app(role: str | None = None) -> FastAPI:
                     logger.info("heartbeat alive pending_tasks=%d", len(asyncio.all_tasks()))
             heartbeat_task = asyncio.create_task(_heartbeat_loop())
 
+        hyperliquid_stream_task = None
+        if (role == "realtime_datalayer"
+                and os.getenv("HYPERLIQUID_PUBLIC_WS_ENABLED", "0").strip().lower() in ("1", "true", "yes")):
+            from application.services.hyperliquid_public_stream import HyperliquidPublicStreamClient
+            stream_symbols = [value.strip() for value in
+                              os.getenv("HYPERLIQUID_PUBLIC_WS_SYMBOLS", "BTC,ETH,SOL,HYPE,DOGE,FARTCOIN").split(",")
+                              if value.strip()]
+            app.state.hyperliquid_public_stream = HyperliquidPublicStreamClient(
+                stream_symbols,
+                disk_path=config["datafiles_root"],
+                minimum_free_bytes=int(os.getenv("HYPERLIQUID_PUBLIC_WS_MIN_FREE_BYTES", str(2560 * 1024 * 1024))),
+                max_cpu_pct=float(os.getenv("HYPERLIQUID_PUBLIC_WS_MAX_CPU_PCT", "5")),
+            )
+            hyperliquid_stream_task = asyncio.create_task(app.state.hyperliquid_public_stream.run())
+            logger.info("Hyperliquid public WS aggregation started symbols=%s", stream_symbols)
+
         yield
+
+        if hyperliquid_stream_task:
+            app.state.hyperliquid_public_stream.stop()
+            hyperliquid_stream_task.cancel()
+            try:
+                await hyperliquid_stream_task
+            except asyncio.CancelledError:
+                pass
 
         if raw_sync_task:
             raw_sync_task.cancel()
@@ -714,7 +738,7 @@ def create_app(role: str | None = None) -> FastAPI:
                 "venues": [
                     {"venue": "ostium", "source": "recorded", "capabilities": ["symbols", "ohlcv", "latest_price"]},
                     {"venue": "hyperliquid", "source": "public", "public_data_only": True,
-                     "capabilities": ["symbols", "ohlcv", "context", "bbo", "l2", "trades"]},
+                     "capabilities": ["symbols", "ohlcv", "context", "bbo", "l2", "trades", "stream_10s"]},
                 ]
             }
 
@@ -749,6 +773,14 @@ def create_app(role: str | None = None) -> FastAPI:
             if tf != "1m":
                 raise HTTPException(status_code=422, detail="Only 1m timeframe supported")
             return await _hyperliquid_call(_hyperliquid_public_client().candles(symbol, limit=limit))
+
+        @app.get("/venues/hyperliquid/stream")
+        async def _hyperliquid_stream(limit: int = Query(100, ge=1, le=1000)):
+            stream = getattr(app.state, "hyperliquid_public_stream", None)
+            if stream is None:
+                return {"venue": "hyperliquid", "public_data_only": True,
+                        "enabled": False, "running": False, "windows": []}
+            return {"enabled": True, **stream.status(limit)}
 
         @app.get("/health")
         async def _realtime_health():

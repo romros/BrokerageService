@@ -149,6 +149,7 @@ def test_realtime_hyperliquid_api_is_get_only_and_venue_isolated():
                 symbols = client.get("/venues/hyperliquid/symbols")
                 snapshot = client.get("/venues/hyperliquid/snapshot/BTC")
                 candles = client.get("/venues/hyperliquid/ohlcv/BTC?tf=1m&limit=10")
+                stream = client.get("/venues/hyperliquid/stream")
                 invalid = client.get("/venues/hyperliquid/snapshot/BTC%2FUSD")
                 write_attempt = client.post("/venues/hyperliquid/snapshot/BTC", json={})
             assert venues.status_code == 200
@@ -156,6 +157,7 @@ def test_realtime_hyperliquid_api_is_get_only_and_venue_isolated():
             assert symbols.json()["markets"][0]["symbol"] == "BTC"
             assert snapshot.json()["public_data_only"] is True
             assert candles.json()["venue"] == "hyperliquid"
+            assert stream.status_code == 200 and stream.json()["enabled"] is False
             assert invalid.status_code in (404, 422)
             assert write_attempt.status_code == 405
         finally:
