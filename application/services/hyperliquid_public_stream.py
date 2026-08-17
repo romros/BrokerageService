@@ -78,6 +78,7 @@ class HyperliquidWindowAggregator:
                         "buy_notional": 0.0, "sell_notional": 0.0, "trade_volume": 0.0,
                         "best_bid": None, "best_ask": None, "mid": None,
                         "mid_min": None, "mid_max": None, "spread_bps": None,
+                        "bid_depth_5": 0.0, "ask_depth_5": 0.0, "imbalance_5": 0.0,
                         "funding": None, "open_interest": None, "gap_after": False}
             self.current[symbol] = previous
         return previous
@@ -100,6 +101,11 @@ class HyperliquidWindowAggregator:
             if channel == "l2Book":
                 book = normalize_l2(data, levels=5)
                 row.update({key: book[key] for key in ("best_bid", "best_ask", "mid", "spread_bps")})
+                bid_depth = sum(level["size"] for level in book["bids"])
+                ask_depth = sum(level["size"] for level in book["asks"])
+                row["bid_depth_5"], row["ask_depth_5"] = bid_depth, ask_depth
+                row["imbalance_5"] = ((bid_depth - ask_depth) / (bid_depth + ask_depth)
+                                      if bid_depth + ask_depth else 0.0)
                 row["book_updates"] += 1
                 row["mid_min"] = book["mid"] if row["mid_min"] is None else min(row["mid_min"], book["mid"])
                 row["mid_max"] = book["mid"] if row["mid_max"] is None else max(row["mid_max"], book["mid"])

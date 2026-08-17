@@ -104,6 +104,7 @@ def test_hyperliquid_ws_aggregates_without_retaining_raw_messages():
         "ctx": {"funding": ".0001", "openInterest": "12"}}}, observed_ms=10_004)
     current = aggregate.snapshot()["windows"][0]
     assert current["book_updates"] == 1 and current["trade_count"] == 2
+    assert (current["bid_depth_5"], current["ask_depth_5"], current["imbalance_5"]) == (2, 1, 1 / 3)
     assert current["buy_notional"] == 201 and current["sell_notional"] == 100.4
     assert current["funding"] == .0001 and current["open_interest"] == 12
     assert "levels" not in current and "trades" not in current
