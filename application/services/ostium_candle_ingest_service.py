@@ -618,3 +618,11 @@ class OstiumCandleIngestService:
                 and stale_s <= self.stale_seconds
             ):
                 self._autorecover(symbol)
+            # Keep the shared metrics state aligned with the ingest service
+            # after a transient stale/poll recovery. The service set is
+            # authoritative for runtime state; a stale metrics-only DEGRADED
+            # flag otherwise keeps root /health red indefinitely.
+            if symbol not in self._degraded_symbols:
+                metrics_reason = str((symbols_snapshot.get(symbol) or {}).get("degrade_reason") or "")
+                if (metrics_reason.startswith("stale_seconds=") or metrics_reason.startswith("poll_failures=")) and stale_s <= self.stale_seconds:
+                    metrics.set_symbol_state(symbol, SYMBOL_STATE_ACTIVE)

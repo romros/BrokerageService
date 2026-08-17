@@ -433,6 +433,7 @@ async def _compute_ohlcv_content(
     since: Optional[int],
     to: Optional[int],
     validate_gaps: bool = True,
+    local_only: bool = False,
 ) -> tuple[dict, dict[str, str]]:
     """Lògica compartida per candles/ohlcv. Retorna (content_dict, headers_dict)."""
     store = _require_candle_store()
@@ -443,7 +444,7 @@ async def _compute_ohlcv_content(
     since_ts = int(start.timestamp())
     to_ts = int(end.timestamp())
 
-    use_p7 = since is not None or to is not None
+    use_p7 = (since is not None or to is not None) and not local_only
     if use_p7 and _fallback_provider is not None:
         from application.services.candle_stitching_service import get_candles_with_source  # lazy: evita carregar P7 si no es demana rang
 
@@ -493,7 +494,7 @@ async def _compute_ohlcv_content(
 
     r = read_candles(store, symbol=symbol, start=start, end=end, validate_gaps=validate_gaps)
     read_through_stats = None
-    if _primary_backfill_provider is not None:
+    if _primary_backfill_provider is not None and not local_only:
         enabled = os.getenv(ENABLE_READ_THROUGH_ENV, "").strip() == "1"
         if enabled:
             from application.services.read_through_service import maybe_fill_gaps_response_only
@@ -525,9 +526,10 @@ async def _read_candles_response(
     since: Optional[int],
     to: Optional[int],
     validate_gaps: bool = True,
+    local_only: bool = False,
 ) -> JSONResponse:
     """Wrapper que retorna JSONResponse (per rutes)."""
-    content, headers = await _compute_ohlcv_content(symbol, limit, since, to, validate_gaps)
+    content, headers = await _compute_ohlcv_content(symbol, limit, since, to, validate_gaps, local_only)
     return JSONResponse(content=content, headers=headers)
 
 
@@ -549,6 +551,7 @@ async def get_ohlcv(
     since: Optional[int] = Query(None),
     to: Optional[int] = Query(None),
     limit: int = Query(default=DEFAULT_OHLCV_LIMIT, ge=1, le=MAX_CANDLES_LIMIT),
+    local_only: bool = Query(False, description="Read local recorded candles without repair/fallback"),
 ):
     """Candles OHLCV per símbol (path). Compatible amb test_rest_smoke."""
     if tf != SUPPORTED_TIMEFRAME:
@@ -566,7 +569,7 @@ async def get_ohlcv(
                 _http_error(503, DATA_STATUS_NOT_AVAILABLE, f"Realtime Data Layer unavailable: {e}")
             raise
     try:
-        return await _read_candles_response(symbol, limit, since, to, validate_gaps=True)
+        return await _read_candles_response(symbol, limit, since, to, validate_gaps=True, local_only=local_only)
     except HTTPException:
         raise
     except Exception as e:
