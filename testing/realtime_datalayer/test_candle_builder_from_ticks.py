@@ -59,9 +59,22 @@ def test_quiet_market_fills_only_immediately_previous_minute():
     assert current_minute - 120 not in rows
 
 
+def test_quiet_market_never_fills_a_closed_previous_minute():
+    from collections import defaultdict
+    from application.services.ostium_candle_ingest_service import (
+        _ensure_previous_minute_tick,
+    )
+
+    rows = defaultdict(list)
+    _ensure_previous_minute_tick(rows, 1_708_000_120, 100.0,
+                                 previous_minute_open=False)
+    assert not rows
+
+
 def main() -> int:
     test_candle_builder_ohlc_from_ticks()
     test_quiet_market_fills_only_immediately_previous_minute()
+    test_quiet_market_never_fills_a_closed_previous_minute()
     print("OK test_candle_builder_from_ticks")
     return 0
 

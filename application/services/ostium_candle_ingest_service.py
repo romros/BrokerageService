@@ -80,7 +80,8 @@ def _aggregate_ticks_to_candles(
 
 
 def _ensure_previous_minute_tick(
-    ticks_by_minute: Dict[int, List[_Tick]], current_minute: int, price: float
+    ticks_by_minute: Dict[int, List[_Tick]], current_minute: int, price: float,
+    previous_minute_open: bool = True,
 ) -> None:
     """Close a quiet open-market minute without backfilling older outages.
 
@@ -88,6 +89,8 @@ def _ensure_previous_minute_tick(
     while the endpoint is healthy. A successful current poll is sufficient to
     carry the latest price into only the immediately preceding closed minute.
     """
+    if not previous_minute_open:
+        return
     previous_minute = current_minute - 60
     if previous_minute not in ticks_by_minute:
         ticks_by_minute[previous_minute].append(
@@ -396,8 +399,10 @@ class OstiumCandleIngestService:
                 # Flush closed minutes (només per poll_symbols, no heartbeat)
                 for symbol in poll_symbols:
                     if symbol in fresh_poll_symbols and symbol in self._last_price:
+                        get_state = self._market_hours_fn or (lambda s, t: get_market_state(s, t))
                         _ensure_previous_minute_tick(
-                            self._ticks[symbol], current_minute, self._last_price[symbol]
+                            self._ticks[symbol], current_minute, self._last_price[symbol],
+                            previous_minute_open=get_state(symbol, current_minute - 60)[0],
                         )
                     await self._flush_closed_minutes(symbol, current_minute)
 
