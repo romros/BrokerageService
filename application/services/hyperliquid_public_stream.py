@@ -280,6 +280,7 @@ class HyperliquidPublicStreamClient:
         self.last_error: str | None = None
         self.reconnects = 0
         self.resource_sheds = 0
+        self.last_handler_cpu_pct: float | None = None
         self._stop = False
 
     def stop(self) -> None:
@@ -296,6 +297,7 @@ class HyperliquidPublicStreamClient:
                 "connected": self.connected, "last_success_at": self.last_success_at,
                 "last_error": self.last_error, "reconnects": self.reconnects,
                 "resource_sheds": self.resource_sheds,
+                "last_handler_cpu_pct": self.last_handler_cpu_pct,
                 "disk": disk,
                 "max_cpu_pct": self.max_cpu_pct}
 
@@ -344,6 +346,7 @@ class HyperliquidPublicStreamClient:
                             elapsed = now - sample_started
                             if elapsed >= 60:
                                 cpu_pct = handler_cpu / elapsed * 100
+                                self.last_handler_cpu_pct = cpu_pct
                                 if cpu_pct > self.max_cpu_pct:
                                     self.resource_sheds += 1
                                     self.last_error = f"cpu_resource_veto:{cpu_pct:.3f}"
