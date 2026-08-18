@@ -177,10 +177,14 @@ def test_stream_current_resource_health_is_not_the_lifetime_shed_counter(tmp_pat
     client.aggregate.feed(book(10_001), observed_ms=10_001)
     client.resource_sheds = 7
     client.last_handler_cpu_pct = 1.25
+    client._record_disconnect("stream:ConnectionClosedError:test")
+    client.last_error = None
     status = client.status()
     assert status["resource_sheds"] == 7
     assert status["last_handler_cpu_pct"] == 1.25
     assert status["max_cpu_pct"] == 5.0
+    assert status["last_disconnect_reason"] == "stream:ConnectionClosedError:test"
+    assert status["last_disconnect_at"] is not None
     assert status["current_resource_ok"] is True
     client.last_error = "cpu_resource_veto:6.0"
     assert client.status()["current_resource_ok"] is False

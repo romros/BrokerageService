@@ -281,6 +281,8 @@ class HyperliquidPublicStreamClient:
         self.reconnects = 0
         self.resource_sheds = 0
         self.last_handler_cpu_pct: float | None = None
+        self.last_disconnect_reason: str | None = None
+        self.last_disconnect_at: str | None = None
         self._stop = False
 
     def stop(self) -> None:
@@ -298,8 +300,14 @@ class HyperliquidPublicStreamClient:
                 "last_error": self.last_error, "reconnects": self.reconnects,
                 "resource_sheds": self.resource_sheds,
                 "last_handler_cpu_pct": self.last_handler_cpu_pct,
+                "last_disconnect_reason": self.last_disconnect_reason,
+                "last_disconnect_at": self.last_disconnect_at,
                 "disk": disk,
                 "max_cpu_pct": self.max_cpu_pct}
+
+    def _record_disconnect(self, reason: str) -> None:
+        self.last_disconnect_reason = str(reason)[:500]
+        self.last_disconnect_at = datetime.now(timezone.utc).isoformat()
 
     async def run(self) -> None:
         import websockets
@@ -359,7 +367,9 @@ class HyperliquidPublicStreamClient:
                 finally:
                     self.connected = False
                     if not self._stop:
-                        self.aggregate.break_continuity("transport_disconnect")
+                        reason = self.last_error or "stream_closed_without_error"
+                        self._record_disconnect(reason)
+                        self.aggregate.break_continuity(reason)
                 if not self._stop:
                     self.reconnects += 1
                     await asyncio.sleep(backoff)
