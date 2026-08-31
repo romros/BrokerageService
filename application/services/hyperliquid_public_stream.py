@@ -22,6 +22,7 @@ from application.services.hyperliquid_public_data import normalize_l2, normalize
 DEFAULT_WS_URL = "wss://api.hyperliquid.xyz/ws"
 PUBLIC_CHANNELS = frozenset({"l2Book", "trades", "activeAssetCtx"})
 CAUSAL_MAKER_SOURCE_METHOD = "hl_public_ws_10s_causal_l1_maker_v3"
+APPLICATION_PING_SECONDS = 30.0
 
 
 def validate_public_ws_url(url: str) -> str:
@@ -309,6 +310,13 @@ class HyperliquidPublicStreamClient:
         self.last_disconnect_reason = str(reason)[:500]
         self.last_disconnect_at = datetime.now(timezone.utc).isoformat()
 
+    async def _application_heartbeat(self, socket: Any) -> None:
+        """Keep the official public stream alive without adding data privileges."""
+        while not self._stop and self.connected:
+            await asyncio.sleep(APPLICATION_PING_SECONDS)
+            if not self._stop and self.connected:
+                await socket.send('{"method":"ping"}')
+
     async def run(self) -> None:
         import websockets
 
@@ -332,34 +340,42 @@ class HyperliquidPublicStreamClient:
                         self.last_error = None
                         for subscription in self.aggregate.subscriptions():
                             await socket.send(json.dumps(subscription, separators=(",", ":")))
+                        heartbeat = asyncio.create_task(self._application_heartbeat(socket))
                         backoff = 1.0
                         sample_started = time.monotonic()
                         handler_cpu = 0.0
                         last_resource_check = sample_started
-                        async for message in socket:
-                            if self._stop:
-                                break
-                            cpu_started = time.process_time()
-                            accepted = self.aggregate.feed(message)
-                            handler_cpu += time.process_time() - cpu_started
-                            now = time.monotonic()
-                            if accepted:
-                                self.last_success_at = datetime.now(timezone.utc).isoformat()
-                            if now - last_resource_check >= 10:
-                                last_resource_check = now
-                                if not disk_gate(self.disk_path, self.minimum_free_bytes)["ok"]:
-                                    self.resource_sheds += 1
-                                    self.last_error = "disk_resource_veto"
+                        try:
+                            async for message in socket:
+                                if self._stop:
                                     break
-                            elapsed = now - sample_started
-                            if elapsed >= 60:
-                                cpu_pct = handler_cpu / elapsed * 100
-                                self.last_handler_cpu_pct = cpu_pct
-                                if cpu_pct > self.max_cpu_pct:
-                                    self.resource_sheds += 1
-                                    self.last_error = f"cpu_resource_veto:{cpu_pct:.3f}"
-                                    break
-                                sample_started, handler_cpu = now, 0.0
+                                cpu_started = time.process_time()
+                                accepted = self.aggregate.feed(message)
+                                handler_cpu += time.process_time() - cpu_started
+                                now = time.monotonic()
+                                if accepted:
+                                    self.last_success_at = datetime.now(timezone.utc).isoformat()
+                                if now - last_resource_check >= 10:
+                                    last_resource_check = now
+                                    if not disk_gate(self.disk_path, self.minimum_free_bytes)["ok"]:
+                                        self.resource_sheds += 1
+                                        self.last_error = "disk_resource_veto"
+                                        break
+                                elapsed = now - sample_started
+                                if elapsed >= 60:
+                                    cpu_pct = handler_cpu / elapsed * 100
+                                    self.last_handler_cpu_pct = cpu_pct
+                                    if cpu_pct > self.max_cpu_pct:
+                                        self.resource_sheds += 1
+                                        self.last_error = f"cpu_resource_veto:{cpu_pct:.3f}"
+                                        break
+                                    sample_started, handler_cpu = now, 0.0
+                        finally:
+                            heartbeat.cancel()
+                            try:
+                                await heartbeat
+                            except asyncio.CancelledError:
+                                pass
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

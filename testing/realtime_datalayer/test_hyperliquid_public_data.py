@@ -20,10 +20,51 @@ from application.services.hyperliquid_public_data import (
     normalize_trades,
 )
 from application.services.hyperliquid_public_stream import (
+    APPLICATION_PING_SECONDS,
     HyperliquidPublicStreamClient,
     HyperliquidWindowAggregator,
     validate_public_ws_url,
 )
+
+
+def test_hyperliquid_application_heartbeat_is_public_ping_only(monkeypatch, tmp_path):
+    sent = []
+
+    class Socket:
+        async def send(self, message):
+            sent.append(message)
+
+    client = HyperliquidPublicStreamClient(["BTC"], disk_path=str(tmp_path),
+                                           minimum_free_bytes=1)
+    client.connected = True
+
+    async def immediate_sleep(_seconds):
+        client._stop = True
+
+    monkeypatch.setattr(asyncio, "sleep", immediate_sleep)
+    asyncio.run(client._application_heartbeat(Socket()))
+    assert APPLICATION_PING_SECONDS == 30.0
+    assert sent == []
+
+
+def test_hyperliquid_application_heartbeat_sends_exact_ping(monkeypatch, tmp_path):
+    sent = []
+
+    class Socket:
+        async def send(self, message):
+            sent.append(message)
+            client._stop = True
+
+    client = HyperliquidPublicStreamClient(["BTC"], disk_path=str(tmp_path),
+                                           minimum_free_bytes=1)
+    client.connected = True
+
+    async def immediate_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", immediate_sleep)
+    asyncio.run(client._application_heartbeat(Socket()))
+    assert sent == ['{"method":"ping"}']
 
 
 class FakeHyperliquid:
