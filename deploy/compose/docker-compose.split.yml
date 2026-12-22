@@ -77,11 +77,13 @@ services:
       - OSTIUM_TICK_RECORDER_ENABLED=1
       - OSTIUM_TICK_RECORDER_OUTDIR=/datafiles/realtime_datalayer/ticks
       # Public market-data aggregation only: no credentials, wallets or raw
-      # message archive. The service self-sheds below 2.5 GiB or above 5% of
+      # message archive. The service self-sheds below 2 GiB or above 5% of
       # directly measured handler CPU.
       - HYPERLIQUID_PUBLIC_WS_ENABLED=${HYPERLIQUID_PUBLIC_WS_ENABLED:-1}
       - HYPERLIQUID_PUBLIC_WS_SYMBOLS=${HYPERLIQUID_PUBLIC_WS_SYMBOLS:-BTC,ETH,SOL,HYPE,DOGE,FARTCOIN}
-      - HYPERLIQUID_PUBLIC_WS_MIN_FREE_BYTES=${HYPERLIQUID_PUBLIC_WS_MIN_FREE_BYTES:-2684354560}
+      # Compact aggregate only: retain a 2 GiB hard reserve without disabling
+      # the feed on this 40 GiB research volume. Raw WS messages are never kept.
+      - HYPERLIQUID_PUBLIC_WS_MIN_FREE_BYTES=${HYPERLIQUID_PUBLIC_WS_MIN_FREE_BYTES:-2147483648}
       - HYPERLIQUID_PUBLIC_WS_MAX_CPU_PCT=${HYPERLIQUID_PUBLIC_WS_MAX_CPU_PCT:-5}
       - OSTIUM_SYMBOLS=${OSTIUM_SYMBOLS:-EURUSD,GBPUSD,MSFT,NVDA,NDXUSD,XAUUSD}
       - OSTIUM_QUARANTINE_SYMBOLS=${OSTIUM_QUARANTINE_SYMBOLS:-XAU}
